@@ -1,0 +1,6 @@
+{
+  "name": "Zippto Night Owl",
+  "description": "AI-powered business analytics dashboard for processing, cleaning, and analyzing Zippto night delivery operations, unit economics, customer retention, and experiments.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
