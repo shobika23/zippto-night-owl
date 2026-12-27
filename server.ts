@@ -126,6 +126,14 @@ Keep prose direct, quantitative, and concise (under 280 words). Use plain markdo
   });
 
   if (!isProduction) {
+    const publicDatasetsPath = path.resolve(__dirname, "public", "datasets");
+    if (fs.existsSync(publicDatasetsPath)) {
+      app.use("/datasets", express.static(publicDatasetsPath));
+    }
+    app.use("/datasets", (_req, res) => {
+      res.status(404).json({ error: "Dataset file not found." });
+    });
+
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -135,6 +143,9 @@ Keep prose direct, quantitative, and concise (under 280 words). Use plain markdo
     const distPath = path.resolve(__dirname, "dist");
     if (fs.existsSync(distPath)) {
       app.use(express.static(distPath));
+      app.use("/datasets", (_req, res) => {
+        res.status(404).json({ error: "Dataset file not found." });
+      });
       app.get("*", (_req, res) => {
         res.sendFile(path.join(distPath, "index.html"));
       });

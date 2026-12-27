@@ -11,7 +11,7 @@ interface TopBarProps {
 
 const PAGE_TITLES: Record<NavPageId, { section: string; title: string }> = {
   overview: { section: "Executive Summary", title: "Overview" },
-  upload: { section: "Dataset Ingestion", title: "Data Upload" },
+  upload: { section: "Admin Dataset Control", title: "Dataset Manager" },
   cleaning: { section: "Quality Audit", title: "Data Cleaning" },
   questions: { section: "12 Questions", title: "Business Analytics" },
   cities: { section: "Regional Economics", title: "City Performance" },
@@ -71,10 +71,10 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenUpload}
-          className="inline-flex items-center gap-2 rounded-lg bg-[#7C5CFF] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#8F73FF] whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 rounded-lg border border-[#2A3963] bg-[#111933] px-3.5 py-2 text-xs font-medium text-[#D5DDF2] transition-colors hover:border-[#3D518A] hover:text-white whitespace-nowrap shrink-0"
         >
           <Upload className="h-3.5 w-3.5" />
-          {hasData ? "Replace Dataset" : "Upload Dataset"}
+          Dataset Manager
         </button>
       </div>
     </header>

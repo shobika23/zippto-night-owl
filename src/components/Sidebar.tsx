@@ -152,10 +152,10 @@ export function Sidebar({
             <div className="space-y-2 text-xs text-[#8E9DC2]">
               <div className="flex items-center gap-2 text-[#B8C4E0]">
                 <BarChart3 className="h-3.5 w-3.5 text-[#7C5CFF]" />
-                <span>No dataset loaded</span>
+                <span>Waiting for dataset</span>
               </div>
               <p className="leading-relaxed text-[#6E7FA6]">
-                Upload the Zippto Night Owl ZIP archive to run real calculations.
+                Configure shared default datasets or upload an archive in Dataset Manager.
               </p>
             </div>
           )}

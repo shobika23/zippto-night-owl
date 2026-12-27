@@ -7,6 +7,8 @@ import {
   FileCode2,
   FileSpreadsheet,
   FileText,
+  Globe,
+  RefreshCw,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -18,12 +20,21 @@ import type {
 import type { PersistenceSummary } from "../lib/datasetStorage";
 import { formatBytes, formatNumber } from "../lib/formatters";
 
+export interface SharedDatasetUiStatus {
+  state: "checking" | "available" | "loading" | "not_configured" | "error";
+  label?: string;
+  version?: string;
+  reason?: string;
+}
+
 interface DataUploadPageProps {
   snapshot: AnalyticsSnapshot | null;
   isProcessing: boolean;
   progress: { stage: string; percent: number; detail?: string } | null;
   error: string | null;
   persistence: PersistenceSummary;
+  sharedDataset: SharedDatasetUiStatus;
+  onLoadSharedDefault: () => void;
   onUploadFiles: (files: FileList | File[]) => void;
   onUpdateCostConfig: (patch: Partial<CostSheetConfig>) => void;
   onClearSavedData: () => Promise<void> | void;
@@ -52,6 +63,8 @@ export function DataUploadPage({
   progress,
   error,
   persistence,
+  sharedDataset,
+  onLoadSharedDefault,
   onUploadFiles,
   onUpdateCostConfig,
   onClearSavedData,
@@ -97,11 +110,63 @@ export function DataUploadPage({
     <div className="space-y-6">
       <div>
         <h2 className="font-display text-xl font-semibold text-[#F1F5FF]">
-          Upload & Extract Dataset
+          Dataset Manager (Admin / Optional Upload)
         </h2>
         <p className="mt-1 text-sm text-[#8D9EC4]">
-          Upload the Zippto Night Owl <span className="font-mono text-[#DCE4F7]">.zip</span> archive or select individual CSV, JSON, and MD files. Processing runs entirely inside a dedicated Web Worker in your browser to handle 340,000+ rows without freezing.
+          New visitors automatically load the shared default dataset when hosted via{" "}
+          <span className="font-mono text-[#DCE4F7]">/public/datasets/manifest.json</span> or{" "}
+          <span className="font-mono text-[#DCE4F7]">VITE_DEFAULT_DATASET_ZIP_URL</span>. Use manual upload below only to test or override with a custom archive.
         </p>
+      </div>
+
+      {/* Shared default dataset status card */}
+      <div className="flex flex-col gap-3 rounded-xl border border-[#1E2949] bg-[#0D1428] p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-start gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#38BDF8]/15 text-[#7DD3FC]">
+            <Globe className="h-4 w-4" />
+          </div>
+          <div className="min-w-0 text-xs">
+            <div className="flex flex-wrap items-center gap-2 font-semibold text-[#F1F5FF]">
+              <span>Shared Default Dataset</span>
+              {sharedDataset.state === "checking" && (
+                <span className="font-normal text-[#60A5FA]">Checking...</span>
+              )}
+              {sharedDataset.state === "loading" && (
+                <span className="font-normal text-[#FBBF24]">Downloading...</span>
+              )}
+              {sharedDataset.state === "available" && (
+                <span className="font-normal text-[#4ADE80]">
+                  Published{sharedDataset.version ? ` (v${sharedDataset.version})` : ""}
+                </span>
+              )}
+              {sharedDataset.state === "not_configured" && (
+                <span className="font-normal text-[#FBBF24]">Not yet published</span>
+              )}
+              {sharedDataset.state === "error" && (
+                <span className="font-normal text-[#FB7185]">Unavailable</span>
+              )}
+            </div>
+            <p className="mt-0.5 text-[#7E8FB6]">
+              {sharedDataset.state === "available"
+                ? `${sharedDataset.label || "Zippto Night Owl Dataset"} · Automatically served to every new visitor.`
+                : sharedDataset.reason ||
+                  "Host the real Zippto .zip archive in public/datasets/ or Vercel Blob / R2 / S3 and set manifest.json or VITE_DEFAULT_DATASET_ZIP_URL."}
+            </p>
+          </div>
+        </div>
+        {sharedDataset.state === "available" && (
+          <button
+            type="button"
+            disabled={isProcessing}
+            onClick={onLoadSharedDefault}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#2D3C67] bg-[#111933] px-3 py-1.5 text-xs font-medium text-[#DCE4F7] transition-colors hover:border-[#7C5CFF] hover:text-white disabled:opacity-50 whitespace-nowrap"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            {persistence.source === "manual_upload"
+              ? "Reset to Shared Default"
+              : "Reload Shared Default"}
+          </button>
+        )}
       </div>
 
       {/* Dropzone */}
@@ -128,10 +193,10 @@ export function DataUploadPage({
           <FileArchive className="h-6 w-6" />
         </div>
         <h3 className="mt-4 font-display text-base font-semibold text-[#F1F5FF]">
-          Drag and drop your Zippto ZIP archive or CSV/JSON/MD files
+          Admin Override: Drag & drop a Zippto ZIP archive or CSV/JSON/MD files
         </h3>
         <p className="mt-1.5 text-xs text-[#7E8FB6]">
-          Supports nested folders inside ZIP archives · Automatic role & schema detection · Saved locally in your browser (IndexedDB)
+          Supports nested folders inside ZIP archives · Automatic role & schema detection · Cached locally in your browser (IndexedDB)
         </p>
 
         <label className="mt-5 inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#7C5CFF] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#8F73FF] whitespace-nowrap shrink-0">

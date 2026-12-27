@@ -23,6 +23,8 @@ export interface StoredFileEntry {
   blob: Blob;
 }
 
+export type DatasetSource = "shared_default" | "manual_upload";
+
 export interface PersistedMeta {
   id: "session";
   schemaVersion: number;
@@ -30,6 +32,8 @@ export interface PersistedMeta {
   totalBytes: number;
   fileCount: number;
   fileNames: string[];
+  source?: DatasetSource;
+  sourceKey?: string;
   filters: FilterState;
   manualSourceTzOverrides: Record<string, "UTC" | "IST">;
   costConfigPatch: Partial<CostSheetConfig> | null;
@@ -54,6 +58,8 @@ export interface PersistenceSummary {
   savedAt: number | null;
   totalBytes: number;
   fileCount: number;
+  source?: DatasetSource;
+  sourceKey?: string;
   error?: string;
 }
 
@@ -132,7 +138,8 @@ function entryToFile(entry: StoredFileEntry): File {
  */
 export async function saveBaseFiles(
   files: File[],
-  filters: FilterState
+  filters: FilterState,
+  options?: { source?: DatasetSource; sourceKey?: string }
 ): Promise<PersistedMeta> {
   const db = await openDb();
   try {
@@ -168,6 +175,8 @@ export async function saveBaseFiles(
       totalBytes,
       fileCount: files.length,
       fileNames,
+      source: options?.source ?? "manual_upload",
+      sourceKey: options?.sourceKey,
       filters,
       manualSourceTzOverrides: {},
       costConfigPatch: null,

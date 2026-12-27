@@ -8,8 +8,8 @@ interface EmptyDatasetStateProps {
 }
 
 export function EmptyDatasetState({
-  title = "Upload the Zippto Night Owl dataset to start analyzing",
-  description = "All metrics, data cleaning counts, unit economics, charts, and answers to the 12 business questions are calculated live from your uploaded CSV, JSON, and MD files. No numbers are hardcoded or fabricated.",
+  title = "Shared default dataset is not published yet",
+  description = "New visitors automatically load the real Zippto Night Owl dataset once it is hosted in /public/datasets/ (manifest.json) or configured via VITE_DEFAULT_DATASET_ZIP_URL. Admins can also upload the real archive manually below.",
   onGoToUpload,
   onQuickUploadFiles,
 }: EmptyDatasetStateProps) {
@@ -26,9 +26,16 @@ export function EmptyDatasetState({
       </p>
 
       <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-        <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#7C5CFF] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#8F73FF] whitespace-nowrap shrink-0">
+        <button
+          type="button"
+          onClick={onGoToUpload}
+          className="rounded-lg bg-[#7C5CFF] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#8F73FF] whitespace-nowrap shrink-0"
+        >
+          Open Admin Dataset Manager
+        </button>
+        <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#2A3963] bg-[#111933] px-5 py-2.5 text-sm font-medium text-[#D5DDF2] transition-colors hover:border-[#3D518A] hover:text-white whitespace-nowrap shrink-0">
           <Upload className="h-4 w-4" />
-          Select ZIP or CSV Files
+          Admin: Upload Real Files
           <input
             type="file"
             accept=".zip,.csv,.json,.md"
@@ -42,13 +49,6 @@ export function EmptyDatasetState({
             }}
           />
         </label>
-        <button
-          type="button"
-          onClick={onGoToUpload}
-          className="rounded-lg border border-[#2A3963] bg-[#111933] px-5 py-2.5 text-sm font-medium text-[#D5DDF2] transition-colors hover:border-[#3D518A] hover:text-white whitespace-nowrap shrink-0"
-        >
-          View Expected Files & Rules
-        </button>
       </div>
 
       <div className="mt-8 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-[#6F80A8]">

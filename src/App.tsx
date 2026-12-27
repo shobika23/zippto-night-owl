@@ -11,7 +11,10 @@ import { TopBar } from "./components/TopBar";
 import { FilterBar } from "./components/FilterBar";
 import { EmptyDatasetState } from "./components/EmptyDatasetState";
 import { OverviewPage } from "./pages/OverviewPage";
-import { DataUploadPage } from "./pages/DataUploadPage";
+import {
+  DataUploadPage,
+  type SharedDatasetUiStatus,
+} from "./pages/DataUploadPage";
 import { DataCleaningPage } from "./pages/DataCleaningPage";
 import { BusinessAnalyticsPage } from "./pages/BusinessAnalyticsPage";
 import { CityPerformancePage } from "./pages/CityPerformancePage";
@@ -34,6 +37,11 @@ import {
   type MergeMessageType,
   type PersistenceSummary,
 } from "./lib/datasetStorage";
+import {
+  checkSharedDefaultDataset,
+  downloadSharedDefaultDataset,
+  type SharedDatasetCheckResult,
+} from "./lib/sharedDatasetLoader";
 
 const DEFAULT_FILTERS: FilterState = {
   period: "since_launch",
@@ -75,6 +83,10 @@ export default function App() {
   const [persistence, setPersistence] = useState<PersistenceSummary>(
     INITIAL_PERSISTENCE
   );
+  const [sharedDataset, setSharedDataset] = useState<SharedDatasetUiStatus>({
+    state: "checking",
+  });
+  const sharedCheckRef = useRef<SharedDatasetCheckResult | null>(null);
 
   const [defaultQuestionsMd, setDefaultQuestionsMd] = useState("");
   const [defaultReadmeMd, setDefaultReadmeMd] = useState("");
@@ -245,21 +257,164 @@ export default function App() {
       setError(err.message || "Worker encountered an unexpected error.");
     };
 
-    let cancelled = false;
-    const restoreSession = async () => {
-      if (!isIndexedDbAvailable()) {
-        setPersistence({ ...INITIAL_PERSISTENCE, status: "unsupported" });
+    const startSharedDownload = async (
+      check: Extract<SharedDatasetCheckResult, { status: "available" }>,
+      targetFilters: FilterState = DEFAULT_FILTERS
+    ) => {
+      if (cancelled) return;
+      persistSessionVersionRef.current += 1;
+      workerRestoringRef.current = false;
+      setIsRestoringWorker(false);
+      pendingFilterRef.current = null;
+      processingUploadRef.current = false;
+      setError(null);
+      setIsProcessing(true);
+      setSharedDataset({
+        state: "loading",
+        label: check.label,
+        version: check.version,
+      });
+      setProgress({
+        stage: "Loading shared default dataset",
+        percent: 4,
+        detail: check.label,
+      });
+
+      const downloaded = await downloadSharedDefaultDataset(
+        check,
+        (stage, percent, detail) => {
+          if (!cancelled) {
+            setProgress({ stage, percent, detail });
+          }
+        }
+      );
+
+      if (cancelled) return;
+
+      if (downloaded.status !== "loaded") {
+        setIsProcessing(false);
+        setProgress(null);
+        const msg =
+          downloaded.status === "error"
+            ? downloaded.message
+            : downloaded.reason;
+        setSharedDataset({
+          state: downloaded.status === "error" ? "error" : "not_configured",
+          reason: msg,
+        });
+        if (downloaded.status === "error") {
+          setError(msg);
+        }
         return;
       }
-      try {
-        const saved = await loadPersistedSession();
-        if (cancelled || !saved) return;
+
+      setSharedDataset({
+        state: "available",
+        label: downloaded.label,
+        version: downloaded.version,
+      });
+
+      if (isIndexedDbAvailable()) {
+        setPersistence((prev) => ({
+          ...prev,
+          status: "saving",
+          source: "shared_default",
+          sourceKey: downloaded.sourceKey,
+          error: undefined,
+        }));
+        enqueuePersist(async () => {
+          const meta = await saveBaseFiles(downloaded.files, targetFilters, {
+            source: "shared_default",
+            sourceKey: downloaded.sourceKey,
+          });
+          if (!cancelled) {
+            setPersistence({
+              status: "saved",
+              savedAt: meta.savedAt,
+              totalBytes: meta.totalBytes,
+              fileCount: meta.fileCount,
+              source: meta.source,
+              sourceKey: meta.sourceKey,
+            });
+          }
+        });
+      }
+
+      worker.postMessage({
+        type: "process_files",
+        files: downloaded.files,
+        filters: targetFilters,
+      });
+    };
+
+    let cancelled = false;
+    const bootstrapSession = async () => {
+      // Run shared manifest check in parallel with IndexedDB read so new
+      // visitors never wait on IndexedDB, and returning visitors detect updates.
+      const sharedCheckPromise = checkSharedDefaultDataset();
+      const savedPromise = isIndexedDbAvailable()
+        ? loadPersistedSession().catch((err) => {
+            if (!cancelled) {
+              setPersistence({
+                ...INITIAL_PERSISTENCE,
+                status: "error",
+                error: formatStorageError(err),
+              });
+            }
+            return null;
+          })
+        : Promise.resolve(null);
+
+      if (!isIndexedDbAvailable()) {
+        setPersistence({ ...INITIAL_PERSISTENCE, status: "unsupported" });
+      }
+
+      const [saved, sharedCheck] = await Promise.all([
+        savedPromise,
+        sharedCheckPromise,
+      ]);
+
+      if (cancelled) return;
+
+      sharedCheckRef.current = sharedCheck;
+      if (sharedCheck.status === "available") {
+        setSharedDataset({
+          state: "available",
+          label: sharedCheck.label,
+          version: sharedCheck.version,
+        });
+      } else if (sharedCheck.status === "not_configured") {
+        setSharedDataset({
+          state: "not_configured",
+          reason: sharedCheck.reason,
+        });
+      } else {
+        setSharedDataset({
+          state: "error",
+          reason: sharedCheck.message,
+        });
+      }
+
+      if (saved) {
+        const savedSource = saved.meta.source ?? "manual_upload";
+        const sharedUpdated =
+          savedSource === "shared_default" &&
+          sharedCheck.status === "available" &&
+          Boolean(saved.meta.sourceKey) &&
+          saved.meta.sourceKey !== sharedCheck.sourceKey;
+
+        if (sharedUpdated && sharedCheck.status === "available") {
+          await startSharedDownload(sharedCheck, saved.meta.filters);
+          return;
+        }
 
         setPersistence({
           status: "restoring",
           savedAt: saved.meta.savedAt,
           totalBytes: saved.meta.totalBytes,
           fileCount: saved.meta.fileCount,
+          source: savedSource,
+          sourceKey: saved.meta.sourceKey,
         });
 
         // Paint cached snapshot immediately when schema matches
@@ -285,17 +440,15 @@ export default function App() {
           manualSourceTzOverrides: saved.meta.manualSourceTzOverrides,
           costConfigPatch: saved.meta.costConfigPatch,
         });
-      } catch (err) {
-        if (!cancelled) {
-          setPersistence({
-            ...INITIAL_PERSISTENCE,
-            status: "error",
-            error: formatStorageError(err),
-          });
-        }
+        return;
+      }
+
+      // Fresh visitor (no IndexedDB cache): auto-load shared default dataset
+      if (sharedCheck.status === "available") {
+        await startSharedDownload(sharedCheck, DEFAULT_FILTERS);
       }
     };
-    void restoreSession();
+    void bootstrapSession();
 
     return () => {
       cancelled = true;
@@ -338,12 +491,16 @@ export default function App() {
           error: undefined,
         }));
         enqueuePersist(async () => {
-          const meta = await saveBaseFiles(files, DEFAULT_FILTERS);
+          const meta = await saveBaseFiles(files, DEFAULT_FILTERS, {
+            source: "manual_upload",
+          });
           setPersistence({
             status: "saved",
             savedAt: meta.savedAt,
             totalBytes: meta.totalBytes,
             fileCount: meta.fileCount,
+            source: meta.source,
+            sourceKey: meta.sourceKey,
           });
         });
       }
@@ -576,6 +733,102 @@ export default function App() {
     }
   }, []);
 
+  const handleLoadSharedDefault = useCallback(async () => {
+    if (!workerRef.current) return;
+    let check = sharedCheckRef.current;
+    if (!check || check.status !== "available") {
+      setSharedDataset({ state: "checking" });
+      check = await checkSharedDefaultDataset();
+      sharedCheckRef.current = check;
+    }
+    if (check.status !== "available") {
+      setSharedDataset({
+        state: check.status === "not_configured" ? "not_configured" : "error",
+        reason:
+          check.status === "not_configured" ? check.reason : check.message,
+      });
+      return;
+    }
+
+    persistSessionVersionRef.current += 1;
+    if (snapshotSaveTimerRef.current !== null) {
+      window.clearTimeout(snapshotSaveTimerRef.current);
+      snapshotSaveTimerRef.current = null;
+    }
+    workerRestoringRef.current = false;
+    setIsRestoringWorker(false);
+    pendingFilterRef.current = null;
+    processingUploadRef.current = false;
+    setError(null);
+    setIsProcessing(true);
+    setSharedDataset({
+      state: "loading",
+      label: check.label,
+      version: check.version,
+    });
+    setProgress({
+      stage: "Loading shared default dataset",
+      percent: 4,
+      detail: check.label,
+    });
+
+    const downloaded = await downloadSharedDefaultDataset(
+      check,
+      (stage, percent, detail) => {
+        setProgress({ stage, percent, detail });
+      }
+    );
+
+    if (downloaded.status !== "loaded") {
+      setIsProcessing(false);
+      setProgress(null);
+      const msg =
+        downloaded.status === "error" ? downloaded.message : downloaded.reason;
+      setSharedDataset({
+        state: downloaded.status === "error" ? "error" : "not_configured",
+        reason: msg,
+      });
+      if (downloaded.status === "error") setError(msg);
+      return;
+    }
+
+    setSharedDataset({
+      state: "available",
+      label: downloaded.label,
+      version: downloaded.version,
+    });
+
+    if (isIndexedDbAvailable()) {
+      setPersistence((prev) => ({
+        ...prev,
+        status: "saving",
+        source: "shared_default",
+        sourceKey: downloaded.sourceKey,
+        error: undefined,
+      }));
+      enqueuePersist(async () => {
+        const meta = await saveBaseFiles(downloaded.files, DEFAULT_FILTERS, {
+          source: "shared_default",
+          sourceKey: downloaded.sourceKey,
+        });
+        setPersistence({
+          status: "saved",
+          savedAt: meta.savedAt,
+          totalBytes: meta.totalBytes,
+          fileCount: meta.fileCount,
+          source: meta.source,
+          sourceKey: meta.sourceKey,
+        });
+      });
+    }
+
+    workerRef.current.postMessage({
+      type: "process_files",
+      files: downloaded.files,
+      filters: DEFAULT_FILTERS,
+    });
+  }, [enqueuePersist]);
+
   const renderPageContent = () => {
     if (activePage === "upload") {
       return (
@@ -585,6 +838,8 @@ export default function App() {
           progress={progress}
           error={error}
           persistence={persistence}
+          sharedDataset={sharedDataset}
+          onLoadSharedDefault={() => void handleLoadSharedDefault()}
           onUploadFiles={handleUploadFiles}
           onUpdateCostConfig={handleUpdateCostConfig}
           onClearSavedData={handleClearSavedData}
