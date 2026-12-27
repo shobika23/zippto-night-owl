@@ -1,7 +1,43 @@
 {
-  "enabled": false,
-  "version": "1.1.0",
+  "enabled": true,
+  "version": "1.1",
   "label": "Zippto Night Owl Dataset (v1.1)",
   "zipUrl": null,
-  "files": []
+  "files": [
+    {
+      "name": "orders.csv",
+      "url": "https://github.com/shobika23/zippto-night-owl/releases/download/v1.1/orders.csv",
+      "mimeType": "text/csv"
+    },
+    {
+      "name": "customers.csv",
+      "url": "https://github.com/shobika23/zippto-night-owl/releases/download/v1.1/customers.csv",
+      "mimeType": "text/csv"
+    },
+    {
+      "name": "stores.csv",
+      "url": "https://github.com/shobika23/zippto-night-owl/releases/download/v1.1/stores.csv",
+      "mimeType": "text/csv"
+    },
+    {
+      "name": "riders.csv",
+      "url": "https://github.com/shobika23/zippto-night-owl/releases/download/v1.1/riders.csv",
+      "mimeType": "text/csv"
+    },
+    {
+      "name": "experiment_assignment.csv",
+      "url": "https://github.com/shobika23/zippto-night-owl/releases/download/v1.1/experiment_assignment.csv",
+      "mimeType": "text/csv"
+    },
+    {
+      "name": "cost_sheet.json",
+      "url": "https://github.com/shobika23/zippto-night-owl/releases/download/v1.1/cost_sheet.json",
+      "mimeType": "application/json"
+    },
+    {
+      "name": "cost_rider_by_hour.csv",
+      "url": "https://github.com/shobika23/zippto-night-owl/releases/download/v1.1/cost_rider_by_hour.csv",
+      "mimeType": "text/csv"
+    }
+  ]
 }

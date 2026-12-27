@@ -48,6 +48,32 @@ export type SharedDatasetLoadResult =
     };
 
 const DEFAULT_MANIFEST_URL = "/datasets/manifest.json";
+const GITHUB_RELEASE_V11_PREFIX =
+  "https://github.com/shobika23/zippto-night-owl/releases/download/v1.1/";
+const ALLOWED_PROXIED_FILES = new Set([
+  "orders.csv",
+  "customers.csv",
+  "stores.csv",
+  "riders.csv",
+  "experiment_assignment.csv",
+  "cost_sheet.json",
+  "cost_rider_by_hour.csv",
+]);
+
+/**
+ * GitHub Release download URLs 302-redirect to release-assets.githubusercontent.com
+ * without Access-Control-Allow-Origin headers, which blocks browser fetch().
+ * Route those exact allow-listed assets through the same-origin streaming proxy.
+ */
+function resolveDatasetFetchUrl(url: string): string {
+  if (url.startsWith(GITHUB_RELEASE_V11_PREFIX)) {
+    const fileName = decodeURIComponent(url.slice(GITHUB_RELEASE_V11_PREFIX.length));
+    if (ALLOWED_PROXIED_FILES.has(fileName)) {
+      return `/api/shared-dataset/${encodeURIComponent(fileName)}`;
+    }
+  }
+  return url;
+}
 
 function inferMimeType(name: string, serverType?: string | null): string {
   const cleanServer = (serverType || "").split(";")[0].trim().toLowerCase();
@@ -176,7 +202,16 @@ async function fetchAsFileWithProgress(
   explicitMime: string | undefined,
   onByteProgress?: (loaded: number, total: number | null) => void
 ): Promise<File> {
-  const res = await fetch(url);
+  const fetchUrl = resolveDatasetFetchUrl(url);
+  let res: Response;
+  try {
+    res = await fetch(fetchUrl);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : "Network error";
+    throw new Error(
+      `Could not download ${fileName} (${detail}). If hosted cross-origin, ensure CORS headers are enabled or use /api/shared-dataset/${encodeURIComponent(fileName)}.`
+    );
+  }
   if (!res.ok) {
     throw new Error(
       `Failed to download ${fileName} from shared storage (HTTP ${res.status}).`
@@ -184,7 +219,7 @@ async function fetchAsFileWithProgress(
   }
   if (isHtmlFallbackResponse(res, fileName)) {
     throw new Error(
-      `Expected ${fileName} at ${url}, but the server returned HTML instead of dataset content.`
+      `Expected ${fileName} at ${fetchUrl}, but the server returned HTML instead of dataset content.`
     );
   }
 
@@ -290,14 +325,17 @@ export async function downloadSharedDefaultDataset(
           const pct = total
             ? Math.min(28, Math.round(basePct + (loaded / total) * slice))
             : basePct;
-          const kbOrMb =
-            loaded >= 1024 * 1024
-              ? `${(loaded / (1024 * 1024)).toFixed(1)} MB`
-              : `${Math.max(1, Math.round(loaded / 1024))} KB`;
+          const formatSize = (bytes: number) =>
+            bytes >= 1024 * 1024
+              ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+              : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+          const sizeDetail = total
+            ? `${formatSize(loaded)} / ${formatSize(total)}`
+            : formatSize(loaded);
           onProgress?.(
             `Downloading shared dataset (${i + 1}/${specs.length})`,
             pct,
-            `${spec.name} (${kbOrMb})`
+            `${spec.name} (${sizeDetail})`
           );
         }
       );

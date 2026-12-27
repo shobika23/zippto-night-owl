@@ -3,6 +3,8 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
+import { Readable } from "node:stream";
+import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 
@@ -36,6 +38,95 @@ async function startServer() {
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, aiConfigured: Boolean(getGeminiClient()) });
+  });
+
+  // Strictly allow-listed same-origin streaming proxy for the published v1.1 GitHub Release assets.
+  // Necessary because github.com/releases/download redirects without Access-Control-Allow-Origin.
+  const SHARED_DATASET_BASE =
+    "https://github.com/shobika23/zippto-night-owl/releases/download/v1.1";
+  const SHARED_DATASET_FILES: Record<string, string> = {
+    "orders.csv": "text/csv; charset=utf-8",
+    "customers.csv": "text/csv; charset=utf-8",
+    "stores.csv": "text/csv; charset=utf-8",
+    "riders.csv": "text/csv; charset=utf-8",
+    "experiment_assignment.csv": "text/csv; charset=utf-8",
+    "cost_sheet.json": "application/json; charset=utf-8",
+    "cost_rider_by_hour.csv": "text/csv; charset=utf-8",
+  };
+
+  app.all("/api/shared-dataset/:filename", async (req, res) => {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.status(405).json({ error: "Method not allowed." });
+      return;
+    }
+
+    const fileName = String(req.params.filename || "");
+    const contentType = SHARED_DATASET_FILES[fileName];
+    if (!contentType) {
+      res.status(404).json({ error: "Dataset asset not found." });
+      return;
+    }
+
+    const abortController = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) abortController.abort();
+    });
+
+    try {
+      const upstream = await fetch(
+        `${SHARED_DATASET_BASE}/${encodeURIComponent(fileName)}`,
+        {
+          method: req.method,
+          redirect: "follow",
+          signal: abortController.signal,
+        }
+      );
+
+      if (!upstream.ok || (!upstream.body && req.method === "GET")) {
+        res.status(upstream.status >= 400 ? upstream.status : 502).json({
+          error: `Upstream GitHub Release fetch failed for ${fileName} (HTTP ${upstream.status}).`,
+        });
+        return;
+      }
+
+      res.setHeader("Content-Type", contentType);
+      res.setHeader(
+        "Cache-Control",
+        "public, max-age=86400, stale-while-revalidate=604800"
+      );
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      const contentLength = upstream.headers.get("content-length");
+      if (contentLength) {
+        res.setHeader("Content-Length", contentLength);
+      }
+
+      if (req.method === "HEAD") {
+        res.status(200).end();
+        return;
+      }
+
+      res.status(200);
+      const nodeStream = Readable.fromWeb(
+        upstream.body as unknown as NodeWebReadableStream<Uint8Array>
+      );
+      nodeStream.on("error", (err) => {
+        if (!res.headersSent) {
+          res.status(502).json({ error: err.message });
+        } else {
+          res.destroy(err);
+        }
+      });
+      nodeStream.pipe(res);
+    } catch (err: unknown) {
+      if (abortController.signal.aborted) return;
+      const message =
+        err instanceof Error
+          ? err.message
+          : `Failed to fetch ${fileName} from GitHub Releases.`;
+      if (!res.headersSent) {
+        res.status(502).json({ error: message });
+      }
+    }
   });
 
   app.post("/api/insights", async (req, res) => {
