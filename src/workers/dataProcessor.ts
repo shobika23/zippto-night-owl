@@ -4097,18 +4097,114 @@ async function processUploadedFiles(files: File[], initialFilters: FilterState) 
 
   postProgress("Done", 100);
   const snapshot = computeSnapshot(currentDataset, adjustedFilters);
-  self.postMessage({ type: "ready", snapshot });
+  emitReady(snapshot);
 }
 
-self.onmessage = async (event: MessageEvent) => {
-  const msg = event.data;
-  try {
-    if (msg.type === "process_files") {
+let suppressWorkerReady = false;
+function emitReady(snapshot: AnalyticsSnapshot, isRestore = false) {
+  if (!suppressWorkerReady) {
+    self.postMessage({ type: "ready", snapshot, ...(isRestore ? { isRestore: true } : {}) });
+  }
+}
+
+async function handleWorkerMessage(msg: any): Promise<void> {
+  if (msg.type === "reset") {
+    currentDataset = null;
+    lastBaseState = null;
+    lastRawDelivered = [];
+    lastRawRefunds = [];
+    return;
+  }
+  if (msg.type === "restore_session") {
+    const {
+      baseFiles,
+      auxFiles,
+      filters,
+      manualSourceTzOverrides,
+      costConfigPatch,
+    } = msg as {
+      baseFiles: File[];
+      auxFiles: Array<{ mergeType: string; file: File }>;
+      filters: FilterState;
+      manualSourceTzOverrides?: Record<string, "UTC" | "IST">;
+      costConfigPatch?: Partial<CostSheetConfig> | null;
+    };
+    suppressWorkerReady = true;
+    try {
+      await processUploadedFiles(baseFiles, filters);
+      if (auxFiles && auxFiles.length > 0) {
+        for (const aux of auxFiles) {
+          await handleWorkerMessage({
+            type: aux.mergeType,
+            file: aux.file,
+            filters,
+          });
+        }
+      }
+      if (lastBaseState) {
+        let needsRebuild = false;
+        if (
+          manualSourceTzOverrides &&
+          Object.keys(manualSourceTzOverrides).length > 0
+        ) {
+          lastBaseState.manualSourceTzOverrides = {
+            ...lastBaseState.manualSourceTzOverrides,
+            ...manualSourceTzOverrides,
+          };
+          needsRebuild = true;
+        }
+        if (costConfigPatch && Object.keys(costConfigPatch).length > 0) {
+          lastBaseState.costConfig = {
+            ...lastBaseState.costConfig,
+            ...costConfigPatch,
+          };
+          if (costConfigPatch.launchDateIst) {
+            lastBaseState.cleaningBase.launchDateIst =
+              costConfigPatch.launchDateIst;
+          }
+          needsRebuild = true;
+        }
+        if (needsRebuild) {
+          currentDataset = buildCompactDatasetFromRaw();
+        }
+      }
+      if (!currentDataset) {
+        throw new Error("Could not restore dataset from saved files.");
+      }
+      const minW = currentDataset.availableWeeks[0] || 1;
+      const maxW =
+        currentDataset.availableWeeks[currentDataset.availableWeeks.length - 1] ||
+        16;
+      const restoredFilters: FilterState = {
+        ...filters,
+        weekMin:
+          Number.isFinite(filters.weekMin) && filters.weekMin >= minW
+            ? Math.min(filters.weekMin, maxW)
+            : minW,
+        weekMax:
+          Number.isFinite(filters.weekMax) && filters.weekMax <= maxW
+            ? Math.max(filters.weekMax, minW)
+            : maxW,
+      };
+      if (restoredFilters.weekMin > restoredFilters.weekMax) {
+        restoredFilters.weekMin = minW;
+        restoredFilters.weekMax = maxW;
+      }
+      const snapshot = computeSnapshot(currentDataset, restoredFilters);
+      postProgress("Done", 100);
+      suppressWorkerReady = false;
+      emitReady(snapshot, true);
+    } finally {
+      suppressWorkerReady = false;
+    }
+    return;
+  }
+  if (msg.type === "process_files") {
       await processUploadedFiles(msg.files as File[], msg.filters as FilterState);
     } else if (msg.type === "apply_filters") {
       if (!currentDataset) return;
       const snapshot = computeSnapshot(currentDataset, msg.filters as FilterState);
-      self.postMessage({ type: "ready", snapshot });
+      emitReady(snapshot);
     } else if (msg.type === "override_source_tz") {
       if (!lastBaseState) return;
       const { sourceSystem, tz, filters } = msg as {
@@ -4119,7 +4215,7 @@ self.onmessage = async (event: MessageEvent) => {
       lastBaseState.manualSourceTzOverrides[sourceSystem] = tz;
       currentDataset = buildCompactDatasetFromRaw();
       const snapshot = computeSnapshot(currentDataset, filters);
-      self.postMessage({ type: "ready", snapshot });
+      emitReady(snapshot);
     } else if (msg.type === "update_cost_config") {
       if (!lastBaseState || !currentDataset) return;
       lastBaseState.costConfig = {
@@ -4131,7 +4227,7 @@ self.onmessage = async (event: MessageEvent) => {
         currentDataset,
         msg.filters as FilterState
       );
-      self.postMessage({ type: "ready", snapshot });
+      emitReady(snapshot);
     } else if (msg.type === "merge_cost_sheet_file") {
       if (!lastBaseState || !currentDataset) {
         throw new Error(
@@ -4168,7 +4264,7 @@ self.onmessage = async (event: MessageEvent) => {
       currentDataset = buildCompactDatasetFromRaw();
       const snapshot = computeSnapshot(currentDataset, filters);
       postProgress("Done", 100);
-      self.postMessage({ type: "ready", snapshot });
+      emitReady(snapshot);
     } else if (msg.type === "merge_cost_rider_file") {
       if (!lastBaseState || !currentDataset) {
         throw new Error(
@@ -4215,7 +4311,7 @@ self.onmessage = async (event: MessageEvent) => {
       currentDataset = buildCompactDatasetFromRaw();
       const snapshot = computeSnapshot(currentDataset, filters);
       postProgress("Done", 100);
-      self.postMessage({ type: "ready", snapshot });
+      emitReady(snapshot);
     } else if (msg.type === "merge_customers_file") {
       if (!lastBaseState || !currentDataset) {
         throw new Error(
@@ -4309,7 +4405,7 @@ self.onmessage = async (event: MessageEvent) => {
       currentDataset = buildCompactDatasetFromRaw();
       const snapshot = computeSnapshot(currentDataset, filters);
       postProgress("Done", 100);
-      self.postMessage({ type: "ready", snapshot });
+      emitReady(snapshot);
     } else if (msg.type === "merge_stores_file") {
       if (!lastBaseState || !currentDataset) {
         throw new Error(
@@ -4367,7 +4463,7 @@ self.onmessage = async (event: MessageEvent) => {
       currentDataset = buildCompactDatasetFromRaw();
       const snapshot = computeSnapshot(currentDataset, filters);
       postProgress("Done", 100);
-      self.postMessage({ type: "ready", snapshot });
+      emitReady(snapshot);
     } else if (msg.type === "merge_riders_file") {
       if (!lastBaseState || !currentDataset) {
         throw new Error(
@@ -4408,7 +4504,7 @@ self.onmessage = async (event: MessageEvent) => {
       currentDataset = buildCompactDatasetFromRaw();
       const snapshot = computeSnapshot(currentDataset, filters);
       postProgress("Done", 100);
-      self.postMessage({ type: "ready", snapshot });
+      emitReady(snapshot);
     } else if (msg.type === "merge_experiment_file") {
       if (!lastBaseState || !currentDataset) {
         throw new Error(
@@ -4457,8 +4553,13 @@ self.onmessage = async (event: MessageEvent) => {
       currentDataset = buildCompactDatasetFromRaw();
       const snapshot = computeSnapshot(currentDataset, filters);
       postProgress("Done", 100);
-      self.postMessage({ type: "ready", snapshot });
+      emitReady(snapshot);
     }
+}
+
+self.onmessage = async (event: MessageEvent) => {
+  try {
+    await handleWorkerMessage(event.data);
   } catch (err: unknown) {
     const message =
       err instanceof Error ? err.message : "Unexpected data processing error.";

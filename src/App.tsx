@@ -22,6 +22,18 @@ import { ProfitabilityPage } from "./pages/ProfitabilityPage";
 import { RiderCostAnalysisPage } from "./pages/RiderCostAnalysisPage";
 import { ReportsPage } from "./pages/ReportsPage";
 import { exportExecutivePdf } from "./lib/exportUtils";
+import {
+  clearPersistedSession,
+  formatStorageError,
+  isIndexedDbAvailable,
+  loadPersistedSession,
+  saveAuxiliaryFile,
+  saveBaseFiles,
+  savePersistedSnapshot,
+  updatePersistedPreferences,
+  type MergeMessageType,
+  type PersistenceSummary,
+} from "./lib/datasetStorage";
 
 const DEFAULT_FILTERS: FilterState = {
   period: "since_launch",
@@ -38,6 +50,13 @@ const DATA_REQUIRED_PAGES = new Set<NavPageId>([
   "questions",
 ]);
 
+const INITIAL_PERSISTENCE: PersistenceSummary = {
+  status: "idle",
+  savedAt: null,
+  totalBytes: 0,
+  fileCount: 0,
+};
+
 export default function App() {
   const [activePage, setActivePage] = useState<NavPageId>("overview");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -46,18 +65,63 @@ export default function App() {
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isFiltering, setIsFiltering] = useState(false);
+  const [isRestoringWorker, setIsRestoringWorker] = useState(false);
   const [progress, setProgress] = useState<{
     stage: string;
     percent: number;
     detail?: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [persistence, setPersistence] = useState<PersistenceSummary>(
+    INITIAL_PERSISTENCE
+  );
 
   const [defaultQuestionsMd, setDefaultQuestionsMd] = useState("");
   const [defaultReadmeMd, setDefaultReadmeMd] = useState("");
 
   const workerRef = useRef<Worker | null>(null);
   const processingUploadRef = useRef(false);
+  const workerRestoringRef = useRef(false);
+  const pendingFilterRef = useRef<FilterState | null>(null);
+  const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const snapshotSaveTimerRef = useRef<number | null>(null);
+  const persistSessionVersionRef = useRef(0);
+
+  const enqueuePersist = useCallback((task: () => Promise<void>) => {
+    const versionAtStart = persistSessionVersionRef.current;
+    saveQueueRef.current = saveQueueRef.current
+      .catch(() => undefined)
+      .then(async () => {
+        if (persistSessionVersionRef.current !== versionAtStart) return;
+        await task();
+      })
+      .catch((err) => {
+        if (persistSessionVersionRef.current !== versionAtStart) return;
+        setPersistence((prev) => ({
+          ...prev,
+          status: "error",
+          error: formatStorageError(err),
+        }));
+      });
+  }, []);
+
+  const scheduleSnapshotSave = useCallback(
+    (nextSnapshot: AnalyticsSnapshot) => {
+      if (!isIndexedDbAvailable()) return;
+      if (snapshotSaveTimerRef.current !== null) {
+        window.clearTimeout(snapshotSaveTimerRef.current);
+      }
+      const versionAtSchedule = persistSessionVersionRef.current;
+      snapshotSaveTimerRef.current = window.setTimeout(() => {
+        snapshotSaveTimerRef.current = null;
+        if (persistSessionVersionRef.current !== versionAtSchedule) return;
+        enqueuePersist(async () => {
+          await savePersistedSnapshot(nextSnapshot);
+        });
+      }, 300);
+    },
+    [enqueuePersist]
+  );
 
   // Load the attached questions.md and README.md reference files on mount
   useEffect(() => {
@@ -72,7 +136,7 @@ export default function App() {
       .catch(() => undefined);
   }, []);
 
-  // Initialize Web Worker once
+  // Initialize Web Worker once and auto-restore persisted IndexedDB dataset
   useEffect(() => {
     const worker = new Worker(
       new URL("./workers/dataProcessor.ts", import.meta.url),
@@ -83,32 +147,97 @@ export default function App() {
     worker.onmessage = (event: MessageEvent<WorkerOutboundMessage>) => {
       const msg = event.data;
       if (msg.type === "progress") {
-        setProgress({
-          stage: msg.stage,
-          percent: msg.percent,
-          detail: msg.detail,
-        });
+        if (!workerRestoringRef.current || !msg.detail || msg.percent >= 0) {
+          setProgress({
+            stage: msg.stage,
+            percent: msg.percent,
+            detail: msg.detail,
+          });
+        }
       } else if (msg.type === "ready") {
+        const wasRestore = Boolean(msg.isRestore);
+        const queuedFilter = pendingFilterRef.current;
+
+        if (wasRestore) {
+          workerRestoringRef.current = false;
+          setIsRestoringWorker(false);
+          setPersistence((prev) =>
+            prev.fileCount > 0
+              ? { ...prev, status: "saved", error: undefined }
+              : prev
+          );
+        }
+
+        if (wasRestore && queuedFilter) {
+          // User clicked a filter while background restore was running; apply it now
+          pendingFilterRef.current = null;
+          setIsProcessing(false);
+          setProgress(null);
+          setError(null);
+          setIsFiltering(true);
+          workerRef.current?.postMessage({
+            type: "apply_filters",
+            filters: queuedFilter,
+          });
+          return;
+        }
+
         setSnapshot(msg.snapshot);
         setFilters(msg.snapshot.appliedFilters);
         setIsProcessing(false);
         setIsFiltering(false);
         setProgress(null);
         setError(null);
+
         if (processingUploadRef.current) {
           processingUploadRef.current = false;
           setActivePage("overview");
         }
+
+        scheduleSnapshotSave(msg.snapshot);
+        if (!wasRestore && isIndexedDbAvailable()) {
+          enqueuePersist(async () => {
+            const meta = await updatePersistedPreferences({
+              filters: msg.snapshot.appliedFilters,
+            });
+            if (meta) {
+              setPersistence({
+                status: "saved",
+                savedAt: meta.savedAt,
+                totalBytes: meta.totalBytes,
+                fileCount: meta.fileCount,
+              });
+            }
+          });
+        }
       } else if (msg.type === "error") {
+        const wasRestore = workerRestoringRef.current;
+        workerRestoringRef.current = false;
+        setIsRestoringWorker(false);
+        pendingFilterRef.current = null;
         setIsProcessing(false);
         setIsFiltering(false);
         setProgress(null);
         processingUploadRef.current = false;
-        setError(msg.message);
+        setError(
+          wasRestore
+            ? `Failed to restore saved dataset: ${msg.message}`
+            : msg.message
+        );
+        if (wasRestore) {
+          setPersistence((prev) => ({
+            ...prev,
+            status: "error",
+            error: msg.message,
+          }));
+        }
       }
     };
 
     worker.onerror = (err) => {
+      workerRestoringRef.current = false;
+      setIsRestoringWorker(false);
+      pendingFilterRef.current = null;
       setIsProcessing(false);
       setIsFiltering(false);
       setProgress(null);
@@ -116,16 +245,82 @@ export default function App() {
       setError(err.message || "Worker encountered an unexpected error.");
     };
 
+    let cancelled = false;
+    const restoreSession = async () => {
+      if (!isIndexedDbAvailable()) {
+        setPersistence({ ...INITIAL_PERSISTENCE, status: "unsupported" });
+        return;
+      }
+      try {
+        const saved = await loadPersistedSession();
+        if (cancelled || !saved) return;
+
+        setPersistence({
+          status: "restoring",
+          savedAt: saved.meta.savedAt,
+          totalBytes: saved.meta.totalBytes,
+          fileCount: saved.meta.fileCount,
+        });
+
+        // Paint cached snapshot immediately when schema matches
+        if (saved.snapshot) {
+          setSnapshot(saved.snapshot);
+          setFilters(saved.meta.filters);
+        } else {
+          setIsProcessing(true);
+          setProgress({
+            stage: "Restoring saved dataset from browser storage",
+            percent: 5,
+            detail: `${saved.meta.fileCount} file(s) found locally...`,
+          });
+        }
+
+        workerRestoringRef.current = true;
+        setIsRestoringWorker(true);
+        worker.postMessage({
+          type: "restore_session",
+          baseFiles: saved.baseFiles,
+          auxFiles: saved.auxFiles,
+          filters: saved.meta.filters,
+          manualSourceTzOverrides: saved.meta.manualSourceTzOverrides,
+          costConfigPatch: saved.meta.costConfigPatch,
+        });
+      } catch (err) {
+        if (!cancelled) {
+          setPersistence({
+            ...INITIAL_PERSISTENCE,
+            status: "error",
+            error: formatStorageError(err),
+          });
+        }
+      }
+    };
+    void restoreSession();
+
     return () => {
+      cancelled = true;
+      if (snapshotSaveTimerRef.current !== null) {
+        window.clearTimeout(snapshotSaveTimerRef.current);
+        snapshotSaveTimerRef.current = null;
+      }
       worker.terminate();
       workerRef.current = null;
     };
-  }, []);
+  }, [enqueuePersist, scheduleSnapshotSave]);
 
   const handleUploadFiles = useCallback(
     (fileList: FileList | File[], stayOnCurrentPage = false) => {
       const files = Array.from(fileList);
       if (files.length === 0 || !workerRef.current) return;
+
+      persistSessionVersionRef.current += 1;
+      if (snapshotSaveTimerRef.current !== null) {
+        window.clearTimeout(snapshotSaveTimerRef.current);
+        snapshotSaveTimerRef.current = null;
+      }
+      workerRestoringRef.current = false;
+      setIsRestoringWorker(false);
+      pendingFilterRef.current = null;
       setError(null);
       setIsProcessing(true);
       setProgress({ stage: "Preparing files", percent: 2 });
@@ -135,26 +330,54 @@ export default function App() {
       } else {
         processingUploadRef.current = false;
       }
+
+      if (isIndexedDbAvailable()) {
+        setPersistence((prev) => ({
+          ...prev,
+          status: "saving",
+          error: undefined,
+        }));
+        enqueuePersist(async () => {
+          const meta = await saveBaseFiles(files, DEFAULT_FILTERS);
+          setPersistence({
+            status: "saved",
+            savedAt: meta.savedAt,
+            totalBytes: meta.totalBytes,
+            fileCount: meta.fileCount,
+          });
+        });
+      }
+
       workerRef.current.postMessage({
         type: "process_files",
         files,
         filters: DEFAULT_FILTERS,
       });
     },
-    []
+    [enqueuePersist]
   );
 
   const handleFilterChange = useCallback(
     (nextFilters: FilterState) => {
       setFilters(nextFilters);
       if (!snapshot || !workerRef.current) return;
+      if (isIndexedDbAvailable()) {
+        enqueuePersist(async () => {
+          await updatePersistedPreferences({ filters: nextFilters });
+        });
+      }
+      if (workerRestoringRef.current) {
+        pendingFilterRef.current = nextFilters;
+        setIsFiltering(true);
+        return;
+      }
       setIsFiltering(true);
       workerRef.current.postMessage({
         type: "apply_filters",
         filters: nextFilters,
       });
     },
-    [snapshot]
+    [snapshot, enqueuePersist]
   );
 
   const handleResetFilters = useCallback(() => {
@@ -171,8 +394,15 @@ export default function App() {
 
   const handleOverrideSourceTz = useCallback(
     (sourceSystem: string, tz: "UTC" | "IST") => {
-      if (!workerRef.current || !snapshot) return;
+      if (!workerRef.current || !snapshot || workerRestoringRef.current) return;
       setIsFiltering(true);
+      if (isIndexedDbAvailable()) {
+        enqueuePersist(async () => {
+          await updatePersistedPreferences({
+            tzOverride: { sourceSystem, tz },
+          });
+        });
+      }
       workerRef.current.postMessage({
         type: "override_source_tz",
         sourceSystem,
@@ -180,135 +410,171 @@ export default function App() {
         filters,
       });
     },
-    [snapshot, filters]
+    [snapshot, filters, enqueuePersist]
   );
 
   const handleUpdateCostConfig = useCallback(
     (patch: Partial<CostSheetConfig>) => {
-      if (!workerRef.current || !snapshot) return;
+      if (!workerRef.current || !snapshot || workerRestoringRef.current) return;
       setIsFiltering(true);
+      if (isIndexedDbAvailable()) {
+        enqueuePersist(async () => {
+          await updatePersistedPreferences({ costConfigPatch: patch });
+        });
+      }
       workerRef.current.postMessage({
         type: "update_cost_config",
         patch,
         filters,
       });
     },
-    [snapshot, filters]
+    [snapshot, filters, enqueuePersist]
+  );
+
+  const persistAuxAndPost = useCallback(
+    (
+      mergeType: MergeMessageType,
+      file: File,
+      stage: string,
+      detail: string
+    ) => {
+      if (!workerRef.current || !snapshot || workerRestoringRef.current) return;
+      setError(null);
+      setIsProcessing(true);
+      setProgress({ stage, percent: 10, detail });
+
+      if (isIndexedDbAvailable()) {
+        setPersistence((prev) => ({
+          ...prev,
+          status: "saving",
+          error: undefined,
+        }));
+        enqueuePersist(async () => {
+          const meta = await saveAuxiliaryFile(mergeType, file);
+          if (meta) {
+            setPersistence({
+              status: "saved",
+              savedAt: meta.savedAt,
+              totalBytes: meta.totalBytes,
+              fileCount: meta.fileCount,
+            });
+          }
+        });
+      }
+
+      workerRef.current.postMessage({
+        type: mergeType,
+        file,
+        filters,
+      });
+    },
+    [snapshot, filters, enqueuePersist]
   );
 
   const handleMergeCustomersFile = useCallback(
     (file: File) => {
-      if (!workerRef.current || !snapshot) return;
-      setError(null);
-      setIsProcessing(true);
-      setProgress({
-        stage: `Attaching ${file.name}`,
-        percent: 10,
-        detail: "Matching customer_id against cleaned orders...",
-      });
-      workerRef.current.postMessage({
-        type: "merge_customers_file",
+      persistAuxAndPost(
+        "merge_customers_file",
         file,
-        filters,
-      });
+        `Attaching ${file.name}`,
+        "Matching customer_id against cleaned orders..."
+      );
     },
-    [snapshot, filters]
+    [persistAuxAndPost]
   );
 
   const handleMergeStoresFile = useCallback(
     (file: File) => {
-      if (!workerRef.current || !snapshot) return;
-      setError(null);
-      setIsProcessing(true);
-      setProgress({
-        stage: `Attaching ${file.name}`,
-        percent: 10,
-        detail: "Matching store_id against cleaned orders...",
-      });
-      workerRef.current.postMessage({
-        type: "merge_stores_file",
+      persistAuxAndPost(
+        "merge_stores_file",
         file,
-        filters,
-      });
+        `Attaching ${file.name}`,
+        "Matching store_id against cleaned orders..."
+      );
     },
-    [snapshot, filters]
+    [persistAuxAndPost]
   );
 
   const handleMergeRidersFile = useCallback(
     (file: File) => {
-      if (!workerRef.current || !snapshot) return;
-      setError(null);
-      setIsProcessing(true);
-      setProgress({
-        stage: `Attaching ${file.name}`,
-        percent: 10,
-        detail: "Matching rider_id against cleaned orders...",
-      });
-      workerRef.current.postMessage({
-        type: "merge_riders_file",
+      persistAuxAndPost(
+        "merge_riders_file",
         file,
-        filters,
-      });
+        `Attaching ${file.name}`,
+        "Matching rider_id against cleaned orders..."
+      );
     },
-    [snapshot, filters]
+    [persistAuxAndPost]
   );
 
   const handleMergeExperimentFile = useCallback(
     (file: File) => {
-      if (!workerRef.current || !snapshot) return;
-      setError(null);
-      setIsProcessing(true);
-      setProgress({
-        stage: `Attaching ${file.name}`,
-        percent: 10,
-        detail: "Matching assigned users against cleaned orders...",
-      });
-      workerRef.current.postMessage({
-        type: "merge_experiment_file",
+      persistAuxAndPost(
+        "merge_experiment_file",
         file,
-        filters,
-      });
+        `Attaching ${file.name}`,
+        "Matching assigned users against cleaned orders..."
+      );
     },
-    [snapshot, filters]
+    [persistAuxAndPost]
   );
 
   const handleMergeCostSheetFile = useCallback(
     (file: File) => {
-      if (!workerRef.current || !snapshot) return;
-      setError(null);
-      setIsProcessing(true);
-      setProgress({
-        stage: `Attaching ${file.name}`,
-        percent: 10,
-        detail: "Recalculating unit economics from cost_sheet.json...",
-      });
-      workerRef.current.postMessage({
-        type: "merge_cost_sheet_file",
+      persistAuxAndPost(
+        "merge_cost_sheet_file",
         file,
-        filters,
-      });
+        `Attaching ${file.name}`,
+        "Recalculating unit economics from cost_sheet.json..."
+      );
     },
-    [snapshot, filters]
+    [persistAuxAndPost]
   );
 
   const handleMergeCostRiderFile = useCallback(
     (file: File) => {
-      if (!workerRef.current || !snapshot) return;
-      setError(null);
-      setIsProcessing(true);
-      setProgress({
-        stage: `Attaching ${file.name}`,
-        percent: 10,
-        detail: "Recalculating hourly rider payouts...",
-      });
-      workerRef.current.postMessage({
-        type: "merge_cost_rider_file",
+      persistAuxAndPost(
+        "merge_cost_rider_file",
         file,
-        filters,
-      });
+        `Attaching ${file.name}`,
+        "Recalculating hourly rider payouts..."
+      );
     },
-    [snapshot, filters]
+    [persistAuxAndPost]
   );
+
+  const handleClearSavedData = useCallback(async () => {
+    persistSessionVersionRef.current += 1;
+    if (snapshotSaveTimerRef.current !== null) {
+      window.clearTimeout(snapshotSaveTimerRef.current);
+      snapshotSaveTimerRef.current = null;
+    }
+    workerRestoringRef.current = false;
+    pendingFilterRef.current = null;
+    processingUploadRef.current = false;
+    setIsRestoringWorker(false);
+    setIsProcessing(false);
+    setIsFiltering(false);
+    setProgress(null);
+    setError(null);
+    setSnapshot(null);
+    setFilters(DEFAULT_FILTERS);
+    workerRef.current?.postMessage({ type: "reset" });
+
+    try {
+      await clearPersistedSession();
+      setPersistence({
+        ...INITIAL_PERSISTENCE,
+        status: isIndexedDbAvailable() ? "idle" : "unsupported",
+      });
+    } catch (err) {
+      setPersistence({
+        ...INITIAL_PERSISTENCE,
+        status: "error",
+        error: formatStorageError(err),
+      });
+    }
+  }, []);
 
   const renderPageContent = () => {
     if (activePage === "upload") {
@@ -318,8 +584,10 @@ export default function App() {
           isProcessing={isProcessing}
           progress={progress}
           error={error}
+          persistence={persistence}
           onUploadFiles={handleUploadFiles}
           onUpdateCostConfig={handleUpdateCostConfig}
+          onClearSavedData={handleClearSavedData}
         />
       );
     }
@@ -505,8 +773,38 @@ export default function App() {
           />
         )}
 
+        {isRestoringWorker && snapshot && (
+          <div className="border-b border-[#1E2949] bg-[#0D1428] px-4 py-1.5 text-center text-[11px] text-[#9BB0DC] sm:px-6 lg:px-8">
+            Restoring interactive dataset from browser storage
+            {progress ? ` (${progress.percent}% · ${progress.stage})` : "..."}
+          </div>
+        )}
+
         <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
-          <div className="mx-auto max-w-[1440px]">{renderPageContent()}</div>
+          <div className="mx-auto max-w-[1440px]">
+            {isProcessing && !snapshot && activePage !== "upload" ? (
+              <div className="mx-auto mt-12 max-w-md rounded-xl border border-[#1E2949] bg-[#0D1428] p-6 text-center">
+                <div className="text-sm font-semibold text-[#F1F5FF]">
+                  {progress?.stage || "Restoring saved dataset..."}
+                </div>
+                <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-[#17203A]">
+                  <div
+                    className="h-full rounded-full bg-[#7C5CFF] transition-all duration-150"
+                    style={{
+                      width: `${Math.min(100, Math.max(6, progress?.percent || 8))}%`,
+                    }}
+                  />
+                </div>
+                {progress?.detail && (
+                  <p className="mt-2 font-mono text-[11px] text-[#7E8FB6]">
+                    {progress.detail}
+                  </p>
+                )}
+              </div>
+            ) : (
+              renderPageContent()
+            )}
+          </div>
         </main>
       </div>
     </div>

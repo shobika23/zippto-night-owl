@@ -2,10 +2,12 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  Database,
   FileArchive,
   FileCode2,
   FileSpreadsheet,
   FileText,
+  Trash2,
   Upload,
 } from "lucide-react";
 import type {
@@ -13,6 +15,7 @@ import type {
   CostSheetConfig,
   UploadedFileMeta,
 } from "../types/analytics";
+import type { PersistenceSummary } from "../lib/datasetStorage";
 import { formatBytes, formatNumber } from "../lib/formatters";
 
 interface DataUploadPageProps {
@@ -20,8 +23,10 @@ interface DataUploadPageProps {
   isProcessing: boolean;
   progress: { stage: string; percent: number; detail?: string } | null;
   error: string | null;
+  persistence: PersistenceSummary;
   onUploadFiles: (files: FileList | File[]) => void;
   onUpdateCostConfig: (patch: Partial<CostSheetConfig>) => void;
+  onClearSavedData: () => Promise<void> | void;
 }
 
 const EXPECTED_FILES = [
@@ -46,10 +51,14 @@ export function DataUploadPage({
   isProcessing,
   progress,
   error,
+  persistence,
   onUploadFiles,
   onUpdateCostConfig,
+  onClearSavedData,
 }: DataUploadPageProps) {
   const [dragging, setDragging] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   const [gmInput, setGmInput] = useState(
     snapshot ? String((snapshot.costConfig.grossMarginRate * 100).toFixed(1)) : "22"
@@ -122,7 +131,7 @@ export function DataUploadPage({
           Drag and drop your Zippto ZIP archive or CSV/JSON/MD files
         </h3>
         <p className="mt-1.5 text-xs text-[#7E8FB6]">
-          Supports nested folders inside ZIP archives · Automatic role & schema detection · Zero server file retention
+          Supports nested folders inside ZIP archives · Automatic role & schema detection · Saved locally in your browser (IndexedDB)
         </p>
 
         <label className="mt-5 inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#7C5CFF] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#8F73FF] whitespace-nowrap shrink-0">
@@ -186,6 +195,89 @@ export function DataUploadPage({
         </div>
       )}
 
+      {/* Local browser persistence banner */}
+      {(snapshot || persistence.status !== "idle") && (
+        <div className="flex flex-col gap-3 rounded-xl border border-[#1E2949] bg-[#0D1428] p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#7C5CFF]/15 text-[#A78BFA]">
+              <Database className="h-4 w-4" />
+            </div>
+            <div className="min-w-0 text-xs">
+              <div className="flex flex-wrap items-center gap-2 font-semibold text-[#F1F5FF]">
+                <span>Local Dataset Storage (IndexedDB)</span>
+                {persistence.status === "saved" && (
+                  <span className="font-normal text-[#4ADE80]">Saved across reloads</span>
+                )}
+                {persistence.status === "saving" && (
+                  <span className="font-normal text-[#FBBF24]">Saving locally...</span>
+                )}
+                {persistence.status === "restoring" && (
+                  <span className="font-normal text-[#60A5FA]">Restoring saved data...</span>
+                )}
+                {persistence.status === "unsupported" && (
+                  <span className="font-normal text-[#94A3B8]">Unavailable in this browser</span>
+                )}
+                {persistence.status === "error" && (
+                  <span className="font-normal text-[#FB7185]">Not persisted</span>
+                )}
+              </div>
+              <p className="mt-0.5 text-[#7E8FB6]">
+                {persistence.status === "error" && persistence.error
+                  ? persistence.error
+                  : persistence.fileCount > 0
+                    ? `${persistence.fileCount} file(s) · ${formatBytes(persistence.totalBytes)}${
+                        persistence.savedAt
+                          ? ` · Updated ${new Date(persistence.savedAt).toLocaleString("en-IN")}`
+                          : ""
+                      } · Automatically restored after page refresh or browser restart.`
+                    : "Uploaded files are kept privately in your browser storage so you don't need to re-upload them."}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {confirmClear ? (
+              <>
+                <button
+                  type="button"
+                  disabled={clearing}
+                  onClick={async () => {
+                    setClearing(true);
+                    try {
+                      await onClearSavedData();
+                    } finally {
+                      setClearing(false);
+                      setConfirmClear(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#FB7185] px-3 py-1.5 text-xs font-semibold text-[#0B0F1F] transition-colors hover:bg-[#FDA4AF] disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {clearing ? "Clearing..." : "Confirm Clear"}
+                </button>
+                <button
+                  type="button"
+                  disabled={clearing}
+                  onClick={() => setConfirmClear(false)}
+                  className="rounded-lg border border-[#2D3C67] px-3 py-1.5 text-xs font-medium text-[#A8B6D8] transition-colors hover:bg-[#17203A] whitespace-nowrap"
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#2D3C67] px-3 py-1.5 text-xs font-medium text-[#C4D0ED] transition-colors hover:border-[#FB7185]/60 hover:text-[#FDA4AF] whitespace-nowrap"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Clear Saved Data
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Loaded files inventory */}
       {snapshot && (
         <div className="rounded-xl border border-[#1E2949] bg-[#0D1428] p-5">
@@ -200,7 +292,13 @@ export function DataUploadPage({
             </div>
             <span className="inline-flex items-center gap-1.5 text-xs text-[#4ADE80]">
               <CheckCircle2 className="h-3.5 w-3.5" />
-              Processed in memory
+              {persistence.status === "saved"
+                ? "Saved locally (IndexedDB)"
+                : persistence.status === "saving"
+                  ? "Saving locally..."
+                  : persistence.status === "restoring"
+                    ? "Restoring..."
+                    : "Active in memory"}
             </span>
           </div>
 

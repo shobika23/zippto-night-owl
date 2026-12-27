@@ -785,6 +785,7 @@ export interface WorkerProgressMessage {
 export interface WorkerReadyMessage {
   type: "ready";
   snapshot: AnalyticsSnapshot;
+  isRestore?: boolean;
 }
 
 export interface WorkerErrorMessage {
